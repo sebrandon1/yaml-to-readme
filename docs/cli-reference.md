@@ -29,6 +29,20 @@
 | `--prompt-template` | | | Path to a custom prompt template file. Supports `{filename}` and `{content}` placeholders. |
 | `--config` | | `.readmebuilder.yaml` | Config file path. Defaults to `.readmebuilder.yaml` (or `.readmebuilder.yml`) in the current directory. |
 
+## File patterns
+
+Quote `--include` and `--exclude` patterns to keep the shell from expanding them.
+A pattern without a slash, such as `*.yml`, matches the filename at any depth.
+Patterns with slashes match paths relative to the input directory. A single
+`*` stays within one path component. A whole `**` component matches zero or
+more components.
+
+- `--include 'charts/**/values.yaml'` selects both `charts/values.yaml` and
+  `charts/app/db/values.yaml`, and skips `charts/app/other.yaml`.
+- `--exclude '**/testdata/**'` skips files under any `testdata` directory.
+
+Invalid patterns match nothing. Use `--verbose` to see a diagnostic for each one.
+
 ## Output Formats
 
 - **Markdown** (default): Creates or updates a `yaml_details.md` file in the target directory, grouping summaries by subdirectory. Each entry includes a link to the YAML file and a concise, high-level summary.

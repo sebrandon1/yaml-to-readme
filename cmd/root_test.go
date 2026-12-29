@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -228,6 +231,58 @@ func TestCreateProviderOpenAIMissingKey(t *testing.T) {
 	_, err := createProvider()
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "OPENAI_API_KEY")
+}
+
+func TestMatchGlob(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, file string
+		want          bool
+	}{
+		{"charts/**", "charts/a/b.yaml", true},
+		{"charts/**", "other/charts/file.yaml", false},
+		{"**/testdata/**", "app/deploy.yaml", false},
+		{"**/testdata/**", "testdata/x.yaml", true},
+		{"**/testdata/**", "a/testdata/x.yaml", true},
+		{"**/testdata/**", "a/testdata2/x.yaml", false},
+		{"**/*.yaml", "root.yaml", true},
+		{"**/*.yaml", "app/legacy.yml", false},
+		{"charts/**/values.yaml", "charts/values.yaml", true},
+		{"charts/**/values.yaml", "charts/a/b/values.yaml", true},
+		{"charts/**/values.yaml", "charts/a/b/other.yaml", false},
+		{"**/charts/**/values.yaml", "env/charts/charts/values.yaml", true},
+		{"**/**/values.yaml", "env/charts/other.yaml", false},
+		{"*.yml", "app/deploy.yml", true},
+		{"*.yml", "app/deploy.yaml", false},
+		{"a/*/b.yaml", "a/one/b.yaml", true},
+		{"a/*/b.yaml", "a/one/two/b.yaml", false},
+		{"a/**/[ab]?.yaml", "a/deep/b1.yaml", true},
+		{"**/[", "a/b.yaml", false},
+	} {
+		assert.Equal(t, tc.want, matchGlob(filepath.FromSlash(tc.pattern), filepath.FromSlash(tc.file)), "%q against %q", tc.pattern, tc.file)
+	}
+}
+
+func TestFindYAMLFilesGlobs(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"root.yaml", "app/deploy.yml", "app/testdata/nested.yaml"} {
+		file := filepath.Join(dir, name)
+		assert.NoError(t, os.MkdirAll(filepath.Dir(file), 0755))
+		assert.NoError(t, os.WriteFile(file, nil, 0644))
+	}
+	oldIncludes, oldExcludes, oldLogger := includeGlobs, excludeGlobs, slog.Default()
+	t.Cleanup(func() {
+		includeGlobs, excludeGlobs = oldIncludes, oldExcludes
+		slog.SetDefault(oldLogger)
+	})
+	var logs bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	includeGlobs = []string{"**/[", "**/*.yaml"}
+	excludeGlobs = []string{"**/testdata/**", "**/["}
+
+	files, err := findYAMLFiles(dir, false)
+	assert.NoError(t, err)
+	assert.Equal(t, []string{filepath.Join(dir, "root.yaml")}, files)
+	assert.Equal(t, 1, strings.Count(logs.String(), "invalid glob"))
 }
 
 func TestFindYAMLFilesHiddenDirectories(t *testing.T) {

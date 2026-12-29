@@ -8,7 +8,9 @@ import (
 	"html/template"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -64,24 +66,52 @@ var markdownFileName string = DefaultMarkdownFileName
 // cacheDirName is configurable via the --cache-dir flag and defaults to DefaultCacheDirName.
 var cacheDirName string = DefaultCacheDirName
 
-// matchGlob reports whether relPath matches the glob pattern.
-// It supports ** as a wildcard for any directory depth.
+// matchGlob matches slashless patterns against the basename. Otherwise
+// each segment matches one path component, except ** which matches any depth.
 func matchGlob(pattern, relPath string) bool {
 	relPath = filepath.ToSlash(relPath)
 	pattern = filepath.ToSlash(pattern)
-	if idx := strings.Index(pattern, "**"); idx >= 0 {
-		return strings.HasPrefix(relPath, pattern[:idx])
+	if !strings.Contains(pattern, "/") {
+		matched, _ := path.Match(pattern, path.Base(relPath))
+		return matched
 	}
-	if matched, _ := filepath.Match(pattern, relPath); matched {
-		return true
+
+	parts, names := strings.Split(pattern, "/"), strings.Split(relPath, "/")
+	// Multiple ** segments can reach the same suffix in different ways.
+	seen := make(map[[2]int]bool)
+	var match func(i, j int) bool
+	match = func(i, j int) bool {
+		if i == len(parts) {
+			return j == len(names)
+		}
+		if parts[i] == "**" {
+			key := [2]int{i, j}
+			if seen[key] {
+				return false
+			}
+			seen[key] = true
+			return match(i+1, j) || (j < len(names) && match(i, j+1))
+		}
+		if j == len(names) {
+			return false
+		}
+		matched, _ := path.Match(parts[i], names[j])
+		return matched && match(i+1, j+1)
 	}
-	matched, _ := filepath.Match(pattern, filepath.Base(relPath))
-	return matched
+	return match(0, 0)
 }
 
 // findYAMLFiles recursively finds all YAML files under the given directory path.
 // Files are filtered by includeGlobs (if non-empty) and excludeGlobs.
 func findYAMLFiles(dir string, includeHidden bool) ([]string, error) {
+	// Report malformed patterns once per walk, not for every file.
+	invalid := make(map[string]bool)
+	for _, pattern := range slices.Concat(includeGlobs, excludeGlobs) {
+		if _, err := path.Match(filepath.ToSlash(pattern), ""); err != nil && !invalid[pattern] {
+			slog.Debug("invalid glob", "pattern", pattern, "error", err)
+			invalid[pattern] = true
+		}
+	}
 	var yamlFiles []string
 	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -102,7 +132,7 @@ func findYAMLFiles(dir string, includeHidden bool) ([]string, error) {
 		if len(includeGlobs) > 0 {
 			included := false
 			for _, pattern := range includeGlobs {
-				if matchGlob(pattern, relPath) {
+				if !invalid[pattern] && matchGlob(pattern, relPath) {
 					included = true
 					break
 				}
@@ -113,7 +143,7 @@ func findYAMLFiles(dir string, includeHidden bool) ([]string, error) {
 		}
 
 		for _, pattern := range excludeGlobs {
-			if matchGlob(pattern, relPath) {
+			if !invalid[pattern] && matchGlob(pattern, relPath) {
 				slog.Debug("excluding file", "file", relPath, "pattern", pattern)
 				return nil
 			}
